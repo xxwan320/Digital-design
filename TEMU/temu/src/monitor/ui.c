@@ -68,9 +68,10 @@ static bool command(char *line) {
     return true;
 }
 void ui_mainloop(void) {
+    const char *prompt = getenv("TEMU_PIPE") ? "@ready\n" : "(temu) ";
     char buf[2048];
     for (;;) {
-        fputs("(temu) ",stdout); fflush(stdout);
+        fputs(prompt,stdout); fflush(stdout);
         if (!fgets(buf,sizeof buf,stdin)) break;
         if (!strchr(buf,'\n') && !feof(stdin)) {
             int ch; while ((ch=getchar())!='\n' && ch!=EOF) {}

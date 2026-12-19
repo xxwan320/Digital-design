@@ -10,6 +10,7 @@ EXE = ROOT / "build" / ("temu.exe" if os.name == "nt" else "temu")
 
 
 def build():
+    os.chdir(ROOT)
     cc = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
     if not cc and os.name == "nt":
         for drive in ("D:/Lab", "C:/Xilinx", "D:/Xilinx"):
@@ -37,7 +38,7 @@ if __name__ == "__main__":
     build()
     if mode == "build":
         sys.exit(0)
-    if mode in ("run", "gui") and not Path("inst.bin").exists():
+    if mode in ("run", "gui") and not any(a != "--no-delay" for a in sys.argv[2:]) and not Path("inst.bin").exists():
         subprocess.run([sys.executable, "assemble.py", "mips_sc/src/group1.S"], check=True)
     cmd = [str(EXE)] if mode == "run" else [sys.executable, mode+".py"]
     sys.exit(subprocess.call(cmd + sys.argv[2:]))

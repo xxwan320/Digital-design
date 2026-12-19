@@ -54,9 +54,26 @@ static uint32_t atom(Parser *p, bool run, unsigned depth) {
     return fail(p,"expected operand");
 }
 
+enum Op { OP_LOR, OP_LAND, OP_EQ, OP_NE, OP_LE, OP_GE, OP_SHL, OP_SHR, OP_BOR, OP_BXOR, OP_BAND, OP_LT, OP_GT, OP_PLUS, OP_MINUS, OP_MUL, OP_DIV, OP_MOD };
 static const struct { const char *op; int prec; } ops[]={
-    {"||",1},{"&&",2},{"==",6},{"!=",6},{"<=",7},{">=",7},{"<<",8},{">>",8},
-    {"|",3},{"^",4},{"&",5},{"<",7},{">",7},{"+",9},{"-",9},{"*",10},{"/",10},{"%",10}
+    [OP_LOR]={"||",1},
+    [OP_LAND]={"&&",2},
+    [OP_EQ]={"==",6},
+    [OP_NE]={"!=",6},
+    [OP_LE]={"<=",7},
+    [OP_GE]={">=",7},
+    [OP_SHL]={"<<",8},
+    [OP_SHR]={">>",8},
+    [OP_BOR]={"|",3},
+    [OP_BXOR]={"^",4},
+    [OP_BAND]={"&",5},
+    [OP_LT]={"<",7},
+    [OP_GT]={">",7},
+    [OP_PLUS]={"+",9},
+    [OP_MINUS]={"-",9},
+    [OP_MUL]={"*",10},
+    [OP_DIV]={"/",10},
+    [OP_MOD]={"%",10}
 };
 static uint32_t parse(Parser *p, int min, bool run, unsigned depth) {
     if (depth>96) return fail(p,"nesting limit");
@@ -68,20 +85,30 @@ static uint32_t parse(Parser *p, int min, bool run, unsigned depth) {
             if (!strncmp(p->p,ops[i].op,strlen(ops[i].op))) break;
         if (i==sizeof ops/sizeof ops[0] || ops[i].prec<min) break;
         p->p+=strlen(ops[i].op);
-        bool rhs=run && !(i==0 && x) && !(i==1 && !x);
+        bool rhs=run && !(i==OP_LOR && x) && !(i==OP_LAND && !x);
         uint32_t y=parse(p,ops[i].prec+1,rhs,depth+1);
         if (!run || p->error) continue;
-        if ((i==16 || i==17) && !y) return fail(p,"division by zero");
-        if ((i==6 || i==7) && y>=32) return fail(p,"bad shift count");
+        if ((i==OP_DIV || i==OP_MOD) && !y) return fail(p,"division by zero");
+        if ((i==OP_SHL || i==OP_SHR) && y>=32) return fail(p,"bad shift count");
         switch (i) {
-        case 0: x=x||y; break; case 1: x=x&&y; break;
-        case 2: x=x==y; break; case 3: x=x!=y; break;
-        case 4: x=x<=y; break; case 5: x=x>=y; break;
-        case 6: x<<=y; break; case 7: x>>=y; break;
-        case 8: x|=y; break; case 9: x^=y; break; case 10: x&=y; break;
-        case 11: x=x<y; break; case 12: x=x>y; break;
-        case 13: x+=y; break; case 14: x-=y; break; case 15: x*=y; break;
-        case 16: x/=y; break; case 17: x%=y; break;
+        case OP_LOR: x=x||y; break;
+        case OP_LAND: x=x&&y; break;
+        case OP_EQ: x=x==y; break;
+        case OP_NE: x=x!=y; break;
+        case OP_LE: x=x<=y; break;
+        case OP_GE: x=x>=y; break;
+        case OP_SHL: x<<=y; break;
+        case OP_SHR: x>>=y; break;
+        case OP_BOR: x|=y; break;
+        case OP_BXOR: x^=y; break;
+        case OP_BAND: x&=y; break;
+        case OP_LT: x=x<y; break;
+        case OP_GT: x=x>y; break;
+        case OP_PLUS: x+=y; break;
+        case OP_MINUS: x-=y; break;
+        case OP_MUL: x*=y; break;
+        case OP_DIV: x/=y; break;
+        case OP_MOD: x%=y; break;
         }
     }
     return x;

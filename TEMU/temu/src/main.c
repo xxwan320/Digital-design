@@ -1,4 +1,5 @@
 #include "monitor.h"
+#include <errno.h>
 
 int main(int argc, char **argv) {
     int i = 1;
@@ -9,6 +10,11 @@ int main(int argc, char **argv) {
     }
     code_path = i < argc ? argv[i] : "inst.bin";
     data_path = i+1 < argc ? argv[i+1] : (i == argc ? "data.bin" : NULL);
+    if (i == argc) {
+        FILE *f = fopen(data_path, "rb");
+        if (f) fclose(f);
+        else if (errno == ENOENT) data_path = NULL;
+    }
     if (!restart()) return 2;
     puts("TEMU MiniMIPS32 | help for commands");
     ui_mainloop();
