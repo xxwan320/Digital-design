@@ -1,0 +1,10 @@
+/build/
+/inst.bin
+/data.bin
+/golden_trace.txt
+/mips_sc/build/
+/mips_sc/convert
+/mips_sc/*.bin
+/mips_sc/*.coe
+__pycache__/
+*.pyc
