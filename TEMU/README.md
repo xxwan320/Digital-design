@@ -12,7 +12,7 @@ python build.py run
 python build.py test
 ```
 
-Linux 下可用 `make gui`、`make run`、`make test`。首次运行自动汇编第一组程序。已有 inst.bin 时沿用该文件，data.bin 缺省时数据段清零。图形界面可直接载入 .S 或 inst.bin。F7 单步，F5 继续或暂停，双击指令设断点，双击监视点或断点删除。绿色标出下一条指令和数值发生变化的寄存器。
+Linux 下可用 `make gui`、`make run`、`make test`。首次运行自动汇编第一组程序。已有 inst.bin 时沿用该文件，显式指定 inst.bin 时也会加载同目录的 data.bin，缺省时数据段清零。需要替换数据时可运行 `python build.py run inst.bin other.bin`。图形界面可直接载入 .S 或 inst.bin。F7 单步，F5 继续或暂停，双击指令设断点，双击监视点或断点删除。绿色标出下一条指令和数值发生变化的寄存器。
 
 ## 第一组验收
 

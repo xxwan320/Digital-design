@@ -162,6 +162,26 @@ class TestTEMU(unittest.TestCase):
         for pair in ((b"",b""),(b"bad",b""),(bytes(65540),b""),(bytes(4),bytes(65537))):
             self.sim(pair,status=2)
 
+        # Explicit inst.bin must pair with the data in its own directory.
+        code, data = assemble("lui $s0,0x8001\nlw $t1,4($s0)\n.data\n.word 0,0x12345678")
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            folder=root/"course images"
+            folder.mkdir()
+            (folder/"inst.bin").write_bytes(code)
+            (folder/"data.bin").write_bytes(data)
+            (root/"data.bin").write_bytes(word(0)+word(0xdeadbeef))
+            def check_image(expected, *extra):
+                result=subprocess.run([os.getenv("TEMU_EXE",str(EXE)),str(folder/"inst.bin"),*extra],
+                                      cwd=root,input="c\nq\n",text=True,capture_output=True,timeout=10)
+                self.assertEqual(result.returncode,0,result.stderr)
+                lines=(root/"golden_trace.txt").read_text().splitlines()
+                self.assertEqual(lines[-1],"80000004 09 "+expected)
+            check_image("12345678")
+            check_image("deadbeef","data.bin")
+            (folder/"data.bin").unlink()
+            check_image("00000000")
+
     def test_extra_ops(self):
         self.sim("""addi $t0,$0,-1
         sub $t1,$0,$t0
