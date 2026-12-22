@@ -2,6 +2,7 @@
 /inst.bin
 /data.bin
 /golden_trace.txt
+/golden_trace_[0-9]*.txt
 /mips_sc/build/
 /mips_sc/convert
 /mips_sc/*.bin

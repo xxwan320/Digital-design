@@ -35,10 +35,14 @@ if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "build"
     if mode not in ("gui", "test", "run", "build"):
         sys.exit("python build.py [gui|test|run|build]")
-    build()
+    # Reuse an up-to-date executable when another debugger is running.
+    inputs = [Path(__file__), *Path("temu").rglob("*.c"), *Path("temu").rglob("*.h")]
+    if mode == "build" or not EXE.exists() or any(p.stat().st_mtime_ns > EXE.stat().st_mtime_ns for p in inputs):
+        build()
     if mode == "build":
         sys.exit(0)
     if mode in ("run", "gui") and not any(a != "--no-delay" for a in sys.argv[2:]) and not Path("inst.bin").exists():
-        subprocess.run([sys.executable, "assemble.py", "mips_sc/src/group1.S"], check=True)
+        from assemble import save
+        save(ROOT/"mips_sc"/"src"/"group1.S", ROOT, delay="--no-delay" not in sys.argv[2:])
     cmd = [str(EXE)] if mode == "run" else [sys.executable, mode+".py"]
     sys.exit(subprocess.call(cmd + sys.argv[2:]))

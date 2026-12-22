@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
@@ -14,7 +15,7 @@ NAVY, INK, SUB = "#13283e", "#193149", "#53697d"
 TEAL, ICE, BG = "#00796e", "#d6f5ed", "#e8eef3"
 FONT = "Microsoft YaHei UI" if os.name == "nt" else "sans-serif"
 MONO = "Consolas" if os.name == "nt" else "monospace"
-TRACE = ROOT/"golden_trace.txt"
+TRACE_NAME = r"golden_trace(?:_[0-9]+)?\.txt"
 
 
 class Backend:
@@ -22,7 +23,15 @@ class Backend:
         self.proc = subprocess.Popen([str(EXE),*args], cwd=ROOT, text=True, encoding="utf8",
             errors="replace", stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             env=dict(os.environ, TEMU_PIPE="1"))
-        self.banner = self.read()
+        try:
+            self.banner = self.read()
+            name = re.search(r"^Trace: (" + TRACE_NAME + r")$", self.banner, re.M)
+            if not name:
+                raise RuntimeError("Missing trace path")
+            self.trace = ROOT / name[1]
+        except Exception:
+            self.close()
+            raise
 
     def read(self):
         lines=[]
@@ -32,20 +41,37 @@ class Backend:
             lines.append(line)
         raise RuntimeError("".join(lines) or "TEMU stopped")
 
-    def ask(self, s):
-        if "\n" in s or "\r" in s or len(s.encode("utf8"))>1900:
-            return "Invalid command length"
-        self.proc.stdin.write(s+"\n")
+    def ask_many(self, *commands):
+        # Each piped request produces exactly one @ready delimiter.
+        for cmd in commands:
+            if "\n" in cmd or "\r" in cmd or len(cmd.encode("utf8")) > 1900:
+                raise ValueError("Invalid command length")
+        self.proc.stdin.write("\n".join(commands)+"\n")
         self.proc.stdin.flush()
-        return self.read()
+        return [self.read() for _ in commands]
+
+    def ask(self, s):
+        try:
+            return self.ask_many(s)[0]
+        except ValueError as exc:
+            return str(exc)
 
     def close(self):
-        if self.proc.poll() is None:
-            self.proc.stdin.write("q\n")
-            self.proc.stdin.flush()
+        try:
+            if self.proc.poll() is None:
+                self.proc.stdin.write("q\n")
+                self.proc.stdin.flush()
             self.proc.wait(timeout=3)
-        self.proc.stdin.close()
-        self.proc.stdout.close()
+        except (OSError, subprocess.TimeoutExpired):
+            self.proc.kill()
+            self.proc.wait()
+        finally:
+            # On failed image loads the child may exit before reading q.
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
+            self.proc.stdout.close()
 
 
 def label(parent, text, fg=INK, size=14, bold=False, mono=False):
@@ -96,11 +122,22 @@ def table(parent, cols, h=10):
     return tree
 
 
-def rows(tree, items, active=(), points=()):
-    tree.delete(*tree.get_children())
-    for i,item in enumerate(items):
-        tag="live" if i in active else "break" if i in points else "odd" if i%2 else "even"
-        tree.insert("","end",iid=str(i),values=item,tags=(tag,))
+def rows(tree, items, active=(), points=(), first=0):
+    # Keys are either window offsets or absolute trace record numbers.
+    old = getattr(tree, "_rows", {})
+    current = {}
+    for i, item in enumerate(items):
+        tag = "live" if i in active else "break" if i in points else "odd" if (i+first)%2 else "even"
+        current[str(first+i)] = (tuple(item), tag)
+    obsolete = old.keys() - current.keys()
+    if obsolete:
+        tree.delete(*obsolete)
+    for pos, (key, (values, tag)) in enumerate(current.items()):
+        if key not in old:
+            tree.insert("", pos, iid=key, values=values, tags=(tag,))
+        elif old[key] != (values, tag):
+            tree.item(key, values=values, tags=(tag,))
+    tree._rows = current
 
 
 class Debugger:
@@ -109,6 +146,7 @@ class Debugger:
         self.args=args
         self.running=False
         self.session=None
+        self.images=None
         self.regs=[]
         self.name=next((Path(s).name for s in args if not s.startswith("--")), "inst.bin")
         self.ticks=0
@@ -193,53 +231,83 @@ class Debugger:
         self.console.see("end")
         self.console.configure(state="disabled")
 
-    def start(self):
+    def start(self, args=None, name=None, images=None):
         self.stop()
-        if self.session: self.session.close()
-        self.session=None
+        args = self.args if args is None else args
         try:
-            self.session=Backend(self.args)
-        except (RuntimeError,OSError) as e:
-            messagebox.showerror("加载失败",str(e))
-            self.status.configure(text="请选择有效程序")
+            candidate = Backend(args)
+        except (RuntimeError, OSError) as e:
+            if images:
+                images.cleanup()
+            messagebox.showerror("加载失败", str(e))
+            if self.session:
+                self.refresh()
+            else:
+                self.status.configure(text="请选择有效程序")
             return
-        self.log(self.session.banner)
-        self.regs=[]
+        old, old_images = self.session, self.images
+        self.session, self.images = candidate, images
+        self.args, self.name = args, name or self.name
+        if old:
+            old.close()
+        if old_images:
+            old_images.cleanup()
+        self.log(candidate.banner)
+        self.regs = []
         self.refresh()
 
     def load(self):
         self.stop()
-        f=filedialog.askopenfilename(filetypes=[("MIPS","*.S *.s *.bin"),("All","*")])
-        if not f: return
-        p=Path(f)
-        args=["--no-delay"] if "--no-delay" in self.args else []
-        if p.suffix.lower()==".bin":
-            data=p.with_name("data.bin")
-            args+=[str(p)]
-            if data.exists(): args.append(str(data))
+        f = filedialog.askopenfilename(filetypes=[("MIPS","*.S *.s *.bin"),("All","*")])
+        if not f:
+            if self.session:
+                self.refresh()
+            return
+        p = Path(f)
+        args = ["--no-delay"] if "--no-delay" in self.args else []
+        images = None
+        if p.suffix.lower() == ".bin":
+            data = p.with_name("data.bin")
+            args.append(str(p))
+            if data.exists():
+                args.append(str(data))
         else:
             try:
-                save(p,ROOT/"build"/"loaded")
-            except (ValueError,OSError) as e:
-                messagebox.showerror("汇编失败",str(e))
+                images = tempfile.TemporaryDirectory()
+                out = Path(images.name)
+                save(p, out, delay="--no-delay" not in args)
+                args.extend(str(out / n) for n in ("inst.bin","data.bin"))
+            except (ValueError, OSError) as e:
+                if images:
+                    images.cleanup()
+                messagebox.showerror("汇编失败", str(e))
+                if self.session:
+                    self.refresh()
                 return
-            args+=[str(ROOT/"build"/"loaded"/s) for s in ("inst.bin","data.bin")]
-        self.name=p.name
-        self.args=args
-        self.start()
+        self.start(args, p.name, images)
 
     def export(self):
-        if not self.session: return
+        if not self.session:
+            return
         self.stop()
         self.refresh()
-        path=filedialog.asksaveasfilename(initialfile="golden_trace.txt",defaultextension=".txt")
-        if path and Path(path).resolve()!=TRACE.resolve():
-            shutil.copyfile(TRACE,path)
-            self.log("Saved "+Path(path).name)
+        path = filedialog.asksaveasfilename(initialfile="export.txt", defaultextension=".txt")
+        if not path:
+            return
+        dest = Path(path).resolve()
+        if dest.parent == ROOT.resolve() and re.fullmatch(TRACE_NAME, dest.name, re.I):
+            messagebox.showerror("导出失败", "请选择不会覆盖会话轨迹的文件名")
+            return
+        try:
+            shutil.copyfile(self.session.trace, dest)
+            self.log("Saved "+dest.name)
+        except OSError as e:
+            messagebox.showerror("导出失败", str(e))
 
-    def memory(self):
+    def memory(self, data=None):
         if not self.session: return
-        data=self.session.ask("x 8 "+self.addr.get())
+        if data is None:
+            data=self.session.ask("x 8 "+self.addr.get())
         rows(self.mem,[s.split(": ") for s in data.splitlines() if s.startswith("0x")])
         if not data.startswith("0x"): self.log(data)
 
@@ -251,30 +319,34 @@ class Debugger:
         self.head.configure(text=f"PC  0x{pc}      /      {n} instr")
         self.status.configure(text=("运行中" if self.running else ("已暂停","运行中","已结束","异常")[self.state])+
                               "    /    "+self.name,fg="#ae3917" if self.state==3 else TEAL)
-        watches=[s.split(maxsplit=3) for s in ask("info w").splitlines() if s[0].isdigit()]
-        rows(self.points,watches)
-        breaks={int(w[2],16) for w in watches if w[1]=="break"}
         idx=(self.pc-0x80000000)//4
         offset=max(0,min(idx-7,int(size)-80))
-        code=ask(f"dis 80 {0x80000000+offset}").splitlines()
+        addr = self.addr.get()
+        valid = len(addr.encode("utf8")) < 1890 and not any(c in addr for c in "\r\n")
+        watch, listing, registers, memory = self.session.ask_many(
+            "info w", f"dis 80 {0x80000000+4*offset}", "info r", "x 8 "+(addr if valid else "0"))
+        watches=[s.split(maxsplit=3) for s in watch.splitlines() if s and s[0].isdigit()]
+        rows(self.points,watches)
+        breaks={int(w[2],16) for w in watches if w[1]=="break"}
+        code=listing.splitlines()
         rows(self.code,[s.split(maxsplit=2) for s in code],{idx-offset},
              {(v-0x80000000)//4-offset for v in breaks})
         if 0<=idx-offset<len(code):
             self.code.yview_moveto(max(0,idx-offset-7)/len(code))
             self.code.see(str(idx-offset))
-        vals=[s.split()[:2] for s in ask("info r").splitlines()][:32]
+        vals=[s.split()[:2] for s in registers.splitlines()][:32]
         changed={i for i,(a,b) in enumerate(zip(vals,self.regs)) if a!=b}
         self.regs=vals
         for start,view in zip((0,16), self.registers):
             rows(view,vals[start:start+16],{i-start for i in changed})
-        with TRACE.open("rb") as f:
+        with self.session.trace.open("rb") as f:
             length=f.seek(0,2)
             f.seek(max(0,length-21*200))
             records=[s.decode().split() for s in f]
         self.total.configure(text=f"{length//21} 条写回")
-        rows(self.trace,records,[len(records)-1])
+        rows(self.trace,records,[len(records)-1],first=length//21-len(records))
         self.trace.yview_moveto(1)
-        self.memory()
+        self.memory(memory if valid else "Invalid address expression")
 
     def break_at(self,e):
         row=self.code.identify_row(e.y)
@@ -330,6 +402,7 @@ class Debugger:
     def close(self):
         self.stop()
         if self.session: self.session.close()
+        if self.images: self.images.cleanup()
         self.root.destroy()
 
 

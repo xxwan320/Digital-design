@@ -24,4 +24,5 @@ clean-temu:
 	rm -f build/temu build/temu.exe
 clean: clean-temu
 	rm -f inst.bin data.bin golden_trace.txt
+	$(PYTHON) -c "import pathlib,re; [p.unlink() for p in pathlib.Path('.').glob('golden_trace_*.txt') if re.fullmatch('golden_trace_[0-9]+[.]txt',p.name) and p.is_file()]"
 	$(MAKE) -C mips_sc clean

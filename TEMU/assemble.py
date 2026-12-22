@@ -81,10 +81,18 @@ def encode(op, args, pc, labels):
     raise ValueError("unsupported instruction: "+op)
 
 
-def assemble(source):
+def has_delay_slot(raw):
+    # Check the last emitted word, including a branch encoded with .word.
+    x = int.from_bytes(raw[-4:], "little")
+    op = x >> 26
+    return (op in (4, 5, 6) or (op == 1 and (x >> 16 & 31) in (0, 1))
+            or (op == 0 and x & 63 == 9))
+
+
+def assemble(source, delay=True):
     seg = 0
     loc = [BASE, BASE+65536]
-    labels, lines = {}, []
+    labels, lines, data_labels = {}, [], set()
     for i, raw in enumerate(source.splitlines(), 1):
         s = raw.split("#",1)[0].strip().lower()
         if ":" in s:
@@ -92,20 +100,39 @@ def assemble(source):
             if not re.fullmatch(r"[a-z_.$][\w.$]*",label) or label in labels:
                 raise ValueError(f"line {i}: invalid or duplicate label")
             labels[label] = loc[seg]
+            if seg:
+                data_labels.add(label)
         if not s.strip():
             continue
-        op,*args = re.split(r"[\s,()]+",s.strip().rstrip(")"))
+        op, *rest = s.strip().split(None, 1)
+        operands = rest[0] if rest else ""
         if op in (".set",".globl",".global"):
             continue
         if op in (".text",".data"):
             seg = int(op==".data")
+            if operands:
+                raise ValueError(f"line {i}: {op} is fixed at 0x{BASE+seg*65536:08x}, omit the address")
             continue
+        if op in MEM:
+            match = re.fullmatch(r"(\$\w+)\s*,\s*([^,\s()]+)\s*\(\s*(\$\w+)\s*\)", operands)
+            if not match:
+                raise ValueError(f"line {i}: expected {op} $rt, offset($base)")
+            args = list(match.groups())
+        else:
+            args = [v.strip() for v in operands.split(",")] if operands else []
+            if op == ".word" and (not args or not all(args)):
+                raise ValueError(f"line {i}: .word requires a value for each entry")
         lines.append((i,seg,loc[seg],op,args))
         loc[seg] += 4 * (len(args) if op==".word" else 2 if op=="li" else 1)
     out = [bytearray(),bytearray()]
     for i,seg,pc,op,args in lines:
         try:
-            out[seg].extend(encode(op,args,pc,labels))
+            if op in ("beq","bne","bltz","bgez","blez") and args and args[-1] in data_labels:
+                raise ValueError(f"branch to data label {args[-1]}")
+            encoded = encode(op,args,pc,labels)
+            if delay and seg == 0 and op == "li" and len(encoded) > 4 and has_delay_slot(out[0]):
+                raise ValueError("li expands to two instructions in a delay slot")
+            out[seg].extend(encoded)
         except ValueError as e:
             raise ValueError(f"line {i}: {e}") from e
     if not out[0] or max(map(len,out)) > 65536:
@@ -113,8 +140,11 @@ def assemble(source):
     return out
 
 
-def save(path, out):
-    code,data = assemble(Path(path).read_text(encoding="utf-8-sig"))
+def save(path, out, delay=True):
+    try:
+        code,data = assemble(Path(path).read_text(encoding="utf-8-sig"), delay=delay)
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from e
     out.mkdir(exist_ok=True, parents=True)
     (out/"inst.bin").write_bytes(code)
     (out/"data.bin").write_bytes(data)
@@ -125,5 +155,9 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source")
     cli.add_argument("--out", type=Path, default=Path("."))
+    cli.add_argument("--no-delay", action="store_true")
     a = cli.parse_args()
-    print("%d instructions, %d data bytes" % save(a.source,a.out))
+    try:
+        print("%d instructions, %d data bytes" % save(a.source,a.out,delay=not a.no_delay))
+    except (ValueError, OSError) as e:
+        cli.error(str(e))

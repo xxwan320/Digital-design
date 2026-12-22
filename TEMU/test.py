@@ -1,6 +1,7 @@
 """Black-box checks. Run against the actual executable in isolated directories."""
 import os
 import random
+import sys
 import re
 import subprocess
 import tempfile
@@ -39,7 +40,7 @@ class TestTEMU(unittest.TestCase):
     def sim(self, program=None, commands="c\ninfo r", status=0, delay=True):
         if program is None:
             program = sample()
-        code, data = assemble(program) if isinstance(program,str) else program
+        code, data = assemble(program, delay=delay) if isinstance(program,str) else program
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root/"inst.bin").write_bytes(code)
@@ -201,6 +202,261 @@ class TestTEMU(unittest.TestCase):
         done: HIT_GOOD_TRAP""")
         self.assertEqual(self.reg["t3"],2)
         self.assertEqual(self.reg["t5"],0xffffffff)
+
+
+    def test_segment_addresses(self):
+        for directive in (".text 0x80000010", ".data 0x80010010"):
+            with self.assertRaisesRegex(ValueError, "line 2: .*fixed"):
+                assemble("nop\n" + directive)
+        self.assertEqual(assemble(".text\nnop\n.data\n.word 1"), [word(0),word(1)])
+
+    def test_delay_pseudo(self):
+        for branch in ("beq $0,$0,end","bne $0,$0,end","jalr $ra,$t0",
+                       "bltz $0,end","bgez $0,end","blez $0,end",".word 0x10000002"):
+            with self.assertRaisesRegex(ValueError, "delay slot"):
+                assemble(branch+"\n# slot\n.data\n.word 0\n.text\nslot: li $t0,1\nend: nop")
+        self.sim("li $t0,0x12345678\nbeq $0,$0,end\nnop\nend: hit_good_trap")
+        self.assertEqual(self.reg["t0"],0x12345678)
+
+    def test_no_delay_pseudo(self):
+        src="beq $0,$0,end\nli $t0,0x12345678\nend: hit_good_trap"
+        self.sim(src, delay=False)
+        self.assertEqual(self.reg["t0"],0)
+        self.sim(src.replace("beq","bne"), delay=False)
+        self.assertEqual(self.reg["t0"],0x12345678)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"example.S"
+            path.write_text(src)
+            cmd=[sys.executable,str(ROOT/"assemble.py"),str(path),"--out",tmp]
+            bad=subprocess.run(cmd,capture_output=True,text=True)
+            self.assertNotEqual(bad.returncode,0)
+            self.assertIn("example.S: line 2",bad.stderr)
+            subprocess.run(cmd+["--no-delay"],check=True,capture_output=True)
+
+    def test_branch_target_section(self):
+        for op in ("beq $0,$0","bne $0,$0","bltz $0","bgez $0","blez $0"):
+            with self.assertRaisesRegex(ValueError,"data label"):
+                assemble(op+",obj\nnop\n.data\nobj: .word 1")
+        self.sim("beq $0,$0,16383\nnop",status=1)
+        self.assertIn("invalid instruction address",self.out)
+
+    def test_memory_syntax(self):
+        for op in ("lw","sw","lb","sb"):
+            for arg in ("4($t1","4$t1)","4(($t1))","4($t1))","4,$t1","4($t1) extra"):
+                with self.assertRaisesRegex(ValueError,"offset"):
+                    assemble(op+" $t0,"+arg)
+            self.assertEqual(assemble(op+" $t0,\t-4 ( $t1 )")[0][:2],b"\xfc\xff")
+
+    def test_word_list(self):
+        for arg in (""," # comment", " 1,", " 1,,2"):
+            with self.assertRaisesRegex(ValueError,"line 2"):
+                assemble("nop\n.word"+arg)
+        self.assertEqual(assemble("nop\n.data\n.word 0,-1,0x12345678")[1],
+                         word(0)+word(-1)+word(0x12345678))
+
+    def test_parallel_trace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"inst.bin").write_bytes(word(0x25080001)*2221+word(0x4a000000))
+            cmd=[os.getenv("TEMU_EXE",str(EXE))]
+            def read(proc):
+                lines=[]
+                for line in proc.stdout:
+                    if line.strip()=="@ready":
+                        return "".join(lines)
+                    lines.append(line)
+                self.fail("backend exited: "+"".join(lines))
+            with subprocess.Popen(cmd,cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                  env=dict(os.environ,TEMU_PIPE="1"),text=True) as first:
+                try:
+                    self.assertIn("Trace: golden_trace.txt",read(first))
+                    first.stdin.write("run 2220\n")
+                    first.stdin.flush()
+                    read(first)
+                    trace=root/"golden_trace.txt"
+                    original=trace.read_bytes()
+                    self.assertEqual(len(original),46620)
+                    run=subprocess.run(cmd,cwd=root,input="si 2\nreset\nsi\nq\n",
+                                       capture_output=True,text=True,check=True,timeout=10)
+                    self.assertEqual(run.stdout.count("Trace: golden_trace_1.txt"),2)
+                    self.assertEqual((root/"golden_trace_1.txt").read_bytes(),original[:21])
+                    self.assertEqual(trace.read_bytes(),original)
+                finally:
+                    if first.poll() is None:
+                        first.stdin.write("q\n")
+                        first.stdin.flush()
+            self.assertEqual(first.returncode,0)
+            subprocess.run(cmd,cwd=root,input="si\nq\n",capture_output=True,text=True,check=True)
+            self.assertEqual(trace.read_bytes(),original[:21])
+
+    def test_group1_modes(self):
+        # Fixed machine image covers the 17 operations independently of encode().
+        words = [
+            0x3c108001,0x34080081,0x2409ffff,0x01095020,0xae0a0000,0xa2090001,
+            0x820b0000,0x8e0c0000,0x318d00ff,0x000d7200,0x01c87825,0x01e88826,
+            0x34120024,0x02499806,0x014da021,0x162e0003,0,0x114d0003,0,
+            0x3402dead,0x4a000000,0x3c198000,0x37390070,0x0320f809,0,
+            0x34020001,0x4a000000,0,0x0289a820,0x03e00009,0]
+        image=(b"".join(map(word,words)),word(0)+word(0x12345678))
+        for delay,steps,link in ((True,27,"80000064"),(False,25,"80000060")):
+            self.assertEqual(tuple(assemble(sample(),delay=delay)),image)
+            self.sim(image,commands="c\nstate",delay=delay)
+            self.assertIn(f"2 {steps} 80000068 31",self.out)
+            self.assertEqual(self.trace,GOLD.replace("1f 80000064","1f "+link))
+
+
+class TestGUI(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        try:
+            import gui
+        except ImportError as e:
+            self.skipTest(str(e))
+        try:
+            root=gui.tk.Tk()
+        except gui.tk.TclError as e:
+            self.skipTest(str(e))
+        root.withdraw()
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder=Path(tmp.name)
+        self.gui=gui
+        self.patch=patch
+        env=patch.multiple(gui,ROOT=self.folder,EXE=Path(os.getenv("TEMU_EXE",str(EXE))).resolve())
+        env.start()
+        self.addCleanup(env.stop)
+        self.write(sample())
+        errors=patch("gui.messagebox.showerror")
+        self.error=errors.start()
+        self.addCleanup(errors.stop)
+        self.app=gui.Debugger(root,[])
+        self.addCleanup(self.app.close)
+        self.assertIsNotNone(self.app.session,self.error.call_args)
+
+    def write(self,src):
+        for n,data in zip(("inst.bin","data.bin"),assemble(src)):
+            (self.folder/n).write_bytes(data)
+
+    def load(self,path):
+        with self.patch("gui.filedialog.askopenfilename",return_value=str(path)):
+            self.app.load()
+
+    def check_pc(self):
+        a=self.app
+        active=[a.code.item(k,"values")[0] for k in a.code.get_children()
+                if "live" in a.code.item(k,"tags")]
+        self.assertEqual(active,["%08x"%a.pc])
+
+    def test_scroll_and_break(self):
+        from types import SimpleNamespace
+        a=self.app
+        for length in (79,80,81,101,4096):
+            self.write("addiu $t0,$t0,1\n"*(length-1)+"hit_good_trap")
+            a.command("reset")
+            self.check_pc()
+            if length==101:
+                for _ in range(100):
+                    a.step.invoke()
+                    self.check_pc()
+                expected="".join(f"{0x80000000+4*i:08x} 08 {i+1:08x}\n" for i in range(100))
+                self.assertEqual(a.session.trace.read_bytes(),expected.encode())
+            else:
+                a.command("si 11")
+                self.check_pc()
+                a.command(f"si {length-12}")
+                self.check_pc()
+        a.command("reset")
+        a.command("si 11")
+        with self.patch.object(a.code,"identify_row",return_value="11"):
+            a.break_at(SimpleNamespace(y=3))
+        a.play.invoke()
+        self.assertEqual(a.pc,0x8000003c)
+        a.step.invoke()
+        self.assertEqual(a.pc,0x80000040)
+        self.check_pc()
+
+    def test_load_recovery_export(self):
+        a=self.app
+        source=self.folder/"test.S"
+        source.write_text("addiu $t0,$t0,1\n"*250+"hit_good_trap")
+        self.load(source)
+        a.command("si 210")
+        old=a.session
+        bad=self.folder/"invalid.bin"
+        bad.write_bytes(b"x")
+        self.load(bad)
+        self.error.assert_called_once()
+        self.assertIs(a.session,old)
+        self.assertEqual(a.name,source.name)
+        a.step.invoke()
+        self.assertEqual(a.pc,0x80000000+4*211)
+        self.assertEqual(len(a.trace.get_children()),200)
+        self.assertEqual(a.trace.item("11","values")[0],"8000002c")
+        dest=self.folder/"export.txt"
+        with self.patch("gui.filedialog.asksaveasfilename",return_value=str(dest)):
+            a.export()
+        self.assertEqual(dest.read_bytes(),old.trace.read_bytes())
+        self.assertEqual(len(dest.read_bytes()),211*21)
+        source.write_text("nop\n.word")
+        self.load(source)
+        self.assertEqual(self.error.call_count,2)
+        self.assertIs(a.session,old)
+        a.command("reset")
+        self.assertFalse(a.trace.get_children())
+        a.step.invoke()
+        self.assertEqual(a.regs[8][1],"0x00000001")
+        self.load(self.folder/"inst.bin")
+        self.assertIsNot(a.session,old)
+        self.assertIsNotNone(old.proc.poll())
+        self.assertEqual(a.pc,0x80000000)
+
+    def test_gui_debug(self):
+        a=self.app
+        a.command("si 4")
+        a.expr.delete(0,"end")
+        a.expr.insert(0,"*0x80010000")
+        a.watch.invoke()
+        for pc in (0x80000014,0x80000018):
+            a.play.invoke()
+            self.assertEqual(a.pc,pc)
+        self.assertIn("0000ff80",a.mem.item("0","values")[1])
+        a.command("d 0")
+        a.command("b 0x8000005c")
+        a.play.invoke()
+        a.step.invoke()
+        self.assertEqual(a.regs[31][1],"0x80000064")
+        a.command("d 0")
+        a.play.invoke()
+        self.assertEqual(a.session.trace.read_bytes(),GOLD.encode())
+        self.assertFalse(a.points.get_children())
+        self.error.assert_not_called()
+
+    def test_gui_mode_and_isolation(self):
+        a=self.app
+        source=self.folder/"slot.S"
+        source.write_text("beq $0,$0,end\nli $t0,1\nend: hit_good_trap")
+        self.load(source)
+        self.error.assert_called_once()
+        a.start(["--no-delay"])
+        a.command("si 4")
+        other=self.gui.Backend([])
+        try:
+            other.ask("si 2")
+            before=other.trace.read_bytes()
+            self.assertNotEqual(other.trace,a.session.trace)
+            with self.patch("gui.filedialog.asksaveasfilename",return_value=str(other.trace)):
+                a.export()
+            self.assertEqual(self.error.call_count,2)
+            self.assertEqual(other.trace.read_bytes(),before)
+            self.load(source)
+            self.assertEqual(a.name,source.name)
+            a.play.invoke()
+            self.assertEqual(a.state,2)
+            self.assertEqual(a.session.trace.read_bytes(),b"")
+            self.assertEqual(other.trace.read_bytes(),before)
+        finally:
+            other.close()
+
 
 
 if __name__ == "__main__":
