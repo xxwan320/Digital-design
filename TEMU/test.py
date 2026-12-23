@@ -431,6 +431,30 @@ class TestGUI(unittest.TestCase):
         self.assertFalse(a.points.get_children())
         self.error.assert_not_called()
 
+        # Reproduce the combined watch/break sequence with the same GUI session.
+        a.command("reset")
+        a.command("w *0x80010000")
+        a.command("b 0x8000005c")
+        for count,pc in ((5,0x80000014),(6,0x80000018),(21,0x8000005c)):
+            a.command("run 100")
+            self.assertEqual(a.pc,pc)
+            self.assertEqual(int(a.session.ask("state").split()[1]),count)
+        self.assertEqual(len(a.points.get_children()),2)
+        self.assertEqual(a.regs[31][1],"0x00000000")
+        self.assertEqual(a.regs[25][1],"0x80000070")
+        self.assertEqual([a.mem.item(str(i),"values")[1] for i in (0,1)],
+                         ["0x0000ff80","0x12345678"])
+        self.assertEqual(len(a.trace.get_children()),15)
+        self.assertEqual(a.session.trace.read_text().splitlines(),GOLD.splitlines()[:15])
+        a.step.invoke()
+        self.assertEqual(a.pc,0x80000060)
+        self.assertEqual(a.regs[31][1],"0x80000064")
+        a.play.invoke()
+        self.assertEqual(a.pc,0x80000068)
+        self.assertEqual(int(a.session.ask("state").split()[1]),27)
+        self.assertEqual(a.session.trace.read_bytes(),GOLD.encode())
+        self.error.assert_not_called()
+
     def test_gui_mode_and_isolation(self):
         a=self.app
         source=self.folder/"slot.S"

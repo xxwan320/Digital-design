@@ -1,6 +1,6 @@
 # TEMU · 32 位 RISC 指令集仿真器
 
-数字设计实验三，第一组，MiniMIPS32 Lite。以课程框架 minimip32-lite的 TEMU 目录（56fc622）为基础。命令行和 Tk 图形界面共用 C 核心。
+数字设计实验三，第一组，MiniMIPS32 Lite。以课程框架 minimip32-lite 的 TEMU 目录（56fc622）为基础。命令行和 Tk 图形界面共用 C 核心。
 
 ## 运行
 
@@ -62,3 +62,15 @@ python assemble.py mips_sc/src/group1.S
 - 无延迟槽时先执行 `python assemble.py mips_sc/src/group1.S --no-delay`，再执行 `python build.py run --no-delay`。图形界面用 `python build.py gui --no-delay`。已有镜像会直接沿用，切换模式或换源码后请重新汇编。第一组两种模式均有 18 条写回，关闭延迟槽后执行 25 步，$ra 为 0x80000060。
 - 完整测试共 28 项，其中 4 项操作 Tk 控件。Linux 无桌面时可使用已安装的 Tkinter 和 Xvfb 运行 `xvfb-run -a make test`。若输出显示 skipped，说明图形测试未完整执行。测试使用独立临时目录。
 - 使用 `make clean` 前请退出同目录下的所有实例，先将要保留的轨迹另存为其他名称。
+
+### 环境与断点复测
+
+Ubuntu 22.04 的系统 Python 需要 python3-tk，使用虚拟显示时另需 xvfb 和 xauth。在 Windows 上更换 MinGW 版本后先用 `python build.py build` 强制重编译，再用 `python build.py test` 确认 28 项均通过。旧版 MinGW 对文件流函数的声明已在 monitor.c 中单独处理，保留 C11 和编译警告检查。
+
+加载 group1.S，默认开启延迟槽。依次执行 `reset`、`w *0x80010000`、`b 0x8000005c`，再连续三次执行 `run 100`。前两次因内存变化暂停，第三次停在 jalr 之前，21 步、15 条写回。单步后 $ra 为 0x80000064，再继续到结束时为 27 步、18 条写回。
+
+### 可选的 Vivado 对拍
+
+在 TEMU 目录运行 `python verify/check.py`。若 Vivado 命令不在 PATH 中，可追加 `--bin "D:/Xilinx/Vivado/2018.3/bin"`，按实际安装位置调整。仅使用仿真器时无需 Vivado。
+
+verify/tb_group1.sv 包含第一组综合程序的指令级模型与比较逻辑。脚本在临时目录重新编译、汇编并生成参考轨迹，正常运行应显示 GROUP1_PASS。两次独立反例分别修改第 4 条记录的数据和寄存器编号，均应显示 TRACE_MISMATCH，索引 3、PC 8000000c、时刻 110 ns。三项符合预期后，正常的 program.hex、data.hex、golden_trace.txt、group1.vcd 和 group1.wdb 写入 build/xsim。测试台只验证该程序的动态执行路径。

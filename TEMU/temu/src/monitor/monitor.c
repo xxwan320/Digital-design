@@ -1,3 +1,8 @@
+/* Classic MinGW hides _fdopen and _fileno in strict C11 headers.
+   Request CRT extensions only in this file, before any system header. */
+#if defined(__MINGW32__) && defined(__STRICT_ANSI__)
+#undef __STRICT_ANSI__
+#endif
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif
