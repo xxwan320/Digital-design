@@ -51,9 +51,26 @@ python build.py run
 python assemble.py mips_sc/src/group1.S
 ```
 
-内置汇编器支持本实验子集、标签、li、nop、.word 和 HIT_GOOD_TRAP。Linux 也可运行 `make -C mips_sc USER_PROGRAM=mem`。如已安装课程交叉工具链，可选用 `make -C mips_sc cross USER_PROGRAM=group1`。
+内置汇编器支持本实验子集、标签、li、nop、.word 和 HIT_GOOD_TRAP。Linux 也可运行 `make -C mips_sc USER_PROGRAM=mem`。检测到课程工具链时默认走交叉编译，否则使用内置汇编器。强制交叉编译可用 `make -C mips_sc cross USER_PROGRAM=group1`。
 
 32 个通用寄存器，$zero 固定为 0。小端序，代码段和数据段各 64 KiB，起始地址分别为 0x80000000 和 0x80010000。表达式以 32 位无符号数求值，支持寄存器名或编号、十进制和十六进制、括号、算术、移位、位运算、比较、逻辑短路及按字解引用。输入 help 查看命令，reset 复位，q 退出。
+
+## 课程框架与编译
+
+在 TEMU 下执行以下命令。`make framework` 在 build/framework 内单独检查原始 C 接口、两级译码表、监视点链表、跨行访存和复位重载，与 28 项回归测试分开统计。
+
+```sh
+cd mips_sc
+make
+cd ..
+make run
+make framework
+```
+
+- 默认程序为 group1。替换时用 `make -C mips_sc USER_PROGRAM=logic` 或 `USER_PROGRAM=mem`，再执行 `make run`。用 `make -C mips_sc builtin` 强制内置汇编。
+- 交叉编译默认前缀为 `mips-sde-elf-`，允许覆盖 CROSS_COMPILE 和 MIPS_CC。交叉编译会在 mips_sc/build 中生成 ELF 和 .asm。两种 make 路径均在 TEMU 生成 inst.bin、data.bin，并在 mips_sc/build 生成按课程字节顺序排列的 _inst.coe、_data.coe。交叉工具链可能在段尾补齐对齐字节。报告中的 31 个指令字和 8 字节数据对应内置汇编器。
+- exec 通过 opcode_table 和 _2byte_opcode_table 分派指令。cpu_exec(n) 用于原始调用，cpu_exec_ex 控制打印。断点及监视点使用同一个 32 项节点池，按编号管理有效链表和空闲链表。Linux 用 POSIX 正则识别寄存器名，Windows 使用字符扫描，两端共用优先级求值器。
+- 存储器保留课程 DDR3 行缓冲和 8 字节突发访问，底层容量按 memory.h 设为 128 MiB。CPU 与调试器只允许访问本实验的两个 64 KiB 段，重新加载镜像会使旧行缓冲失效。
 
 ## 调试与复测
 

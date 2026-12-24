@@ -3,6 +3,38 @@
 #include <ctype.h>
 #include <errno.h>
 
+/* Register tokens follow the course POSIX lexer. MinGW has no regex.h. */
+#ifndef _WIN32
+#include <regex.h>
+static regex_t reg_token;
+static bool ready;
+static void release_regex(void) { regfree(&reg_token); ready=false; }
+#endif
+
+void init_regex(void) {
+#ifndef _WIN32
+    if (ready) return;
+    if (regcomp(&reg_token,"^[[:alnum:]]+",REG_EXTENDED)) {
+        fputs("Cannot initialize register lexer\n",stderr);
+        exit(2);
+    }
+    ready=true;
+    atexit(release_regex);
+#endif
+}
+
+static size_t register_length(const char *s) {
+#ifdef _WIN32
+    size_t n=0;
+    while (isalnum((unsigned char)s[n])) ++n;
+    return n;
+#else
+    regmatch_t m;
+    init_regex();
+    return regexec(&reg_token,s,1,&m,0) ? 0 : (size_t)m.rm_eo;
+#endif
+}
+
 /* Precedence climbing. A short-circuited operand is parsed but never read. */
 typedef struct { const char *p; const char *error; } Parser;
 static void skip(Parser *p) { while (isspace((unsigned char)*p->p)) p->p++; }
@@ -32,7 +64,7 @@ static uint32_t atom(Parser *p, bool run, unsigned depth) {
     }
     if (c=='$') {
         const char *s=++p->p;
-        while (isalnum((unsigned char)*p->p)) p->p++;
+        p->p+=register_length(s);
         size_t len=(size_t)(p->p-s);
         if (len==2 && !strncmp(s,"pc",2)) return cpu.pc;
         if (len==2 && !strncmp(s,"s8",2)) return reg_w(30);
@@ -113,11 +145,15 @@ static uint32_t parse(Parser *p, int min, bool run, unsigned depth) {
     }
     return x;
 }
-uint32_t expr(const char *s, bool *ok) {
+uint32_t eval_expr(const char *s, bool *ok) {
     Parser p={s,NULL};
     uint32_t v=parse(&p,1,true,0);
     skip(&p);
     *ok=!p.error && !*p.p;
     if (!*ok) printf("Expression error at %u: %s\n",(unsigned)(p.p-s),p.error?p.error:"trailing input");
     return v;
+}
+
+uint32_t expr(char *s, bool *ok) {
+    return eval_expr(s,ok);
 }

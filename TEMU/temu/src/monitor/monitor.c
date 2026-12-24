@@ -8,6 +8,7 @@
 #endif
 #include "monitor.h"
 #include "watchpoint.h"
+#include "expr.h"
 #include <errno.h>
 #include <fcntl.h>
 #ifdef _WIN32
@@ -74,7 +75,43 @@ static void clear_trace(void) {
     printf("Trace: %s\n", trace_name);
 }
 
-bool restart(void) {
+FILE *log_fp;
+
+void init_monitor(int argc, char *argv[]) {
+    delay_slots = true;
+    init_regex();
+    init_wp_pool();
+    log_fp = stderr;
+    int i = 1;
+    if (i < argc && !strcmp(argv[i], "--no-delay")) { delay_slots=false; i++; }
+    if (argc-i > 2 || (i < argc && !strcmp(argv[i],"--help"))) {
+        puts("temu [--no-delay] [inst.bin [data.bin]]");
+        exit(argc-i > 2 ? 2 : 0);
+    }
+    code_path = i < argc ? argv[i] : "inst.bin";
+    /* Pair a course image with its sibling, even with an explicit path. */
+    static char sibling[4096];
+    data_path = i+1 < argc ? argv[i+1] : NULL;
+    if (!data_path) {
+        const char *base = code_path;
+        for (const char *p = code_path; *p; ++p)
+            if (*p == '/' || *p == '\\') base = p + 1;
+        if (!strcmp(base, "inst.bin")) {
+            size_t prefix = (size_t)(base - code_path);
+            if (prefix > sizeof sibling - sizeof "data.bin") {
+                fputs("Image path too long\n", stderr);
+                exit(2);
+            }
+            memcpy(sibling, code_path, prefix);
+            memcpy(sibling + prefix, "data.bin", sizeof "data.bin");
+            FILE *f = fopen(sibling, "rb");
+            if (f) { fclose(f); data_path = sibling; }
+            else if (errno != ENOENT) { perror(sibling); exit(2); }
+        }
+    }
+}
+
+bool reload_images(void) {
     if (!load_images(code_path,data_path)) return false;
     clear_trace();
     memset(&cpu,0,sizeof cpu);
@@ -83,4 +120,8 @@ bool restart(void) {
     init_wp_pool();
     printf("Reset PC=0x%08x | %u words | delay slot %s\n",cpu.pc,text_size/4,delay_slots?"on":"off");
     return true;
+}
+
+void restart(void) {
+    if (!reload_images()) exit(2);
 }

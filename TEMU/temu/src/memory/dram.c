@@ -1,29 +1,136 @@
 #include "memory.h"
+#include "burst.h"
+#include "misc.h"
 
-/* Two 64 KiB segments. Commit a new image only after both files passed checks. */
-static uint8_t ram[HW_MEM_SIZE], image[HW_MEM_SIZE];
-uint8_t *hw_mem = ram;
-uint32_t text_size;
+/* Simulate the (main) behavor of DRAM.
+ * Although this will lower the performace of TEMU, it makes
+ * you clear about how DRAM perform read/write operations.
+ * Note that cross addressing is not simulated.
+ */
 
-static int read_segment(const char *path, uint8_t *dst) {
-    FILE *f = fopen(path, "rb");
-    if (!f) { perror(path); return -1; }
-    size_t n = fread(dst, 1, SEG_SIZE, f);
-    int ok = fgetc(f) == EOF && !ferror(f);
-    fclose(f);
-    if (!ok) { fprintf(stderr, "Bad or oversized segment: %s\n", path); return -1; }
-    return (int)n;
+#define COL_WIDTH 10
+#define ROW_WIDTH 10
+#define BANK_WIDTH 3
+#define RANK_WIDTH (27 - COL_WIDTH - ROW_WIDTH - BANK_WIDTH)
+
+typedef union {
+	struct {
+		uint32_t col	: COL_WIDTH;
+		uint32_t row	: ROW_WIDTH;
+		uint32_t bank	: BANK_WIDTH;
+		uint32_t rank	: RANK_WIDTH;
+	};
+	uint32_t addr;
+} dram_addr;
+
+
+#define NR_COL (1 << COL_WIDTH)
+#define NR_ROW (1 << ROW_WIDTH)
+#define NR_BANK (1 << BANK_WIDTH)
+#define NR_RANK (1 << RANK_WIDTH)
+
+
+
+uint8_t dram[NR_RANK][NR_BANK][NR_ROW][NR_COL];
+uint8_t *hw_mem = (void *)dram;
+_Static_assert(sizeof dram == HW_MEM_SIZE, "DRAM geometry");
+
+typedef struct {
+	uint8_t buf[NR_COL];
+	uint32_t row_idx;
+	bool valid;
+} RB;
+
+RB rowbufs[NR_RANK][NR_BANK];
+
+void init_ddr3(void) {
+	int i, j;
+	for(i = 0; i < NR_RANK; i ++) {
+		for(j = 0; j < NR_BANK; j ++) {
+			rowbufs[i][j].valid = false;
+		}
+	}
 }
 
-bool load_images(const char *code, const char *data) {
-    memset(image, 0, sizeof image);
-    int n = read_segment(code, image);
-    if (n <= 0 || n % 4) {
-        fprintf(stderr, "Expected nonempty, word-aligned little-endian instructions\n");
-        return false;
-    }
-    if (data && read_segment(data, image + SEG_SIZE) < 0) return false;
-    memcpy(ram, image, sizeof ram);
-    text_size = (uint32_t)n;
-    return true;
+static void ddr3_read(uint32_t addr, void *data) {
+
+	Assert(addr < HW_MEM_SIZE, "physical address %x is outside of the physical memory!", addr);
+
+	dram_addr temp;
+	temp.addr = addr & ~BURST_MASK;
+	uint32_t rank = temp.rank;
+	uint32_t bank = temp.bank;
+	uint32_t row = temp.row;
+	uint32_t col = temp.col;
+
+	if(!(rowbufs[rank][bank].valid && rowbufs[rank][bank].row_idx == row) ) {
+		/* read a row into row buffer */
+		memcpy(rowbufs[rank][bank].buf, dram[rank][bank][row], NR_COL);
+		rowbufs[rank][bank].row_idx = row;
+		rowbufs[rank][bank].valid = true;
+	}
+
+	/* burst read */
+	memcpy(data, rowbufs[rank][bank].buf + col, BURST_LEN);
+}
+
+static void ddr3_write(uint32_t addr, void *data, uint8_t *mask) {
+	Assert(addr < HW_MEM_SIZE, "physical address %x is outside of the physical memory!", addr);
+
+	dram_addr temp;
+	temp.addr = addr & ~BURST_MASK;
+	uint32_t rank = temp.rank;
+	uint32_t bank = temp.bank;
+	uint32_t row = temp.row;
+	uint32_t col = temp.col;
+
+	if(!(rowbufs[rank][bank].valid && rowbufs[rank][bank].row_idx == row) ) {
+		/* read a row into row buffer */
+		memcpy(rowbufs[rank][bank].buf, dram[rank][bank][row], NR_COL);
+		rowbufs[rank][bank].row_idx = row;
+		rowbufs[rank][bank].valid = true;
+	}
+
+	/* burst write */
+	memcpy_with_mask(rowbufs[rank][bank].buf + col, data, BURST_LEN, mask);
+
+	/* write back to dram */
+	memcpy(dram[rank][bank][row], rowbufs[rank][bank].buf, NR_COL);
+}
+
+uint32_t dram_read(uint32_t addr, size_t len) {
+	assert(len && len <= 4 && addr <= HW_MEM_SIZE - len);
+	uint32_t offset = addr & BURST_MASK;
+	uint8_t temp[2 * BURST_LEN];
+
+	ddr3_read(addr, temp);
+
+	if(offset + len > BURST_LEN) {
+		/* data cross the burst boundary */
+		ddr3_read(addr + BURST_LEN, temp + BURST_LEN);
+	}
+
+	uint32_t value = 0;
+	for (size_t i = 0; i < len; ++i)
+		value |= (uint32_t)temp[offset + i] << (i * 8);
+	return value;
+}
+
+void dram_write(uint32_t addr, size_t len, uint32_t data) {
+	assert(len && len <= 4 && addr <= HW_MEM_SIZE - len);
+	uint32_t offset = addr & BURST_MASK;
+	uint8_t temp[2 * BURST_LEN];
+	uint8_t mask[2 * BURST_LEN];
+	memset(mask, 0, 2 * BURST_LEN);
+
+	for (size_t i = 0; i < len; ++i)
+		temp[offset + i] = (uint8_t)(data >> (i * 8));
+	memset(mask + offset, 1, len);
+
+	ddr3_write(addr, temp, mask);
+
+	if(offset + len > BURST_LEN) {
+		/* data cross the burst boundary */
+		ddr3_write(addr + BURST_LEN, temp + BURST_LEN, mask + BURST_LEN);
+	}
 }

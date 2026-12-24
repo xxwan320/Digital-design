@@ -31,9 +31,14 @@ void transfer(uint32_t target, bool taken) {
     } else if (taken) next_pc=target;
 }
 
+#define MAX_INSTR_TO_PRINT 10
+void cpu_exec(uint32_t n) {
+    cpu_exec_ex(n, n < MAX_INSTR_TO_PRINT);
+}
+
 /* Break before fetch. Watch expressions only after architectural commit.
    Preserve a scheduled branch even if the debugger stops in its delay slot. */
-void cpu_exec(uint32_t n, bool verbose) {
+void cpu_exec_ex(uint32_t n, bool verbose) {
     if (temu_state == END || temu_state == FAULT) { puts("Stopped. Use reset."); return; }
     temu_state=RUNNING;
     while (n-- && temu_state==RUNNING) {
@@ -48,7 +53,7 @@ void cpu_exec(uint32_t n, bool verbose) {
         next_pc=pending ? destination : pc+4;
         pending=false;
         wb=0;
-        decode(pc,false);
+        exec(pc);
         if (verbose) printf("%08x  %08x  %s\n",pc,instr,assembly);
         if (temu_state!=RUNNING) break;
         cycles++;

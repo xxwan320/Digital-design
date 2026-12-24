@@ -23,7 +23,7 @@ static void scan(char *s, bool code) {
     if (!count(&s,&n,false) || n>32768) { puts("Expected N (1..32768) and address"); return; }
     uint32_t addr=expr(s,&ok);
     if (!ok) return;
-    if (!mapped(addr,4) || n*4>HW_MEM_SIZE-(addr&0x7fffffffu)) { puts("Bad address range"); return; }
+    if (!mapped(addr,4) || n*4>IMAGE_SIZE-(addr&0x7fffffffu)) { puts("Bad address range"); return; }
     for (uint32_t i=0;i<n;i++,addr+=4) {
         if (code) {
             if (addr<ENTRY_START || addr-ENTRY_START>=text_size) break;
@@ -48,10 +48,10 @@ static bool command(char *line) {
              "d N     remove point N          dis N EXPR  disassemble\n"
              "reset   reload, clear points and trace      q  quit");
     } else if (!strcmp(cmd,"q")) return false;
-    else if (!strcmp(cmd,"c")) cpu_exec(UINT32_MAX,false);
+    else if (!strcmp(cmd,"c")) cpu_exec(UINT32_MAX);
     else if (!strcmp(cmd,"si") || !strcmp(cmd,"run")) {
         if (*s && (!count(&s,&n,false) || *s)) puts("Expected positive step count");
-        else cpu_exec(n,!strcmp(cmd,"si") && n<=100);
+        else cpu_exec_ex(n,!strcmp(cmd,"si") && n<=100);
     } else if (!strcmp(cmd,"info") && !strcmp(s,"r")) display_reg();
     else if (!strcmp(cmd,"info") && !strcmp(s,"w")) list_wp();
     else if (!strcmp(cmd,"w") || !strcmp(cmd,"b")) add_wp(s,*cmd=='b');
@@ -62,7 +62,7 @@ static bool command(char *line) {
     else if (!strcmp(cmd,"p")) {
         uint32_t v=expr(s,&ok);
         if (ok) printf("0x%08x (%u)\n",v,v);
-    } else if (!strcmp(cmd,"reset")) restart();
+    } else if (!strcmp(cmd,"reset")) (void)reload_images();
     else if (!strcmp(cmd,"state")) printf("%d %u %08x %u\n",temu_state,cycles,cpu.pc,text_size/4);
     else puts("Unknown command. Type help.");
     return true;
